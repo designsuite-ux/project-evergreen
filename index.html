@@ -207,10 +207,7 @@
                             />
                         </div>
 
-                        <label id="staticrypt-remember-label" class="staticrypt-remember hidden">
-                            <input id="staticrypt-remember" type="checkbox" name="remember" />
-                            Keep unlocked in this tab
-                        </label>
+                        
 
                         <input type="submit" class="staticrypt-decrypt-button" value="Unlock" />
                     </form>
@@ -830,29 +827,76 @@ exports.init = init;
                 clearLocalStorageCallback: null,
             };
 
-            // init the staticrypt engine
-            const staticrypt = staticryptInitiator.init(staticryptConfig, templateConfig);
-
-            // try to automatically decrypt on load if there is a saved password
-            window.onload = async function () {
-                const { isSuccessful } = await staticrypt.handleDecryptOnLoad();
-
-                // if we didn't decrypt anything on load, show the password prompt. Otherwise the content has already been
-                // replaced, no need to do anything
-                if (!isSuccessful) {
-                    // hide loading screen
-                    document.getElementById("staticrypt_loading").classList.add("hidden");
-                    document.getElementById("staticrypt_content").classList.remove("hidden");
-                    document.getElementById("staticrypt-password").focus();
-
-                    // show the remember me checkbox
-                    if (isRememberEnabled) {
-                        document.getElementById("staticrypt-remember-label").classList.remove("hidden");
-                    }
-                }
-            };
-
-            // toggle password visibility
+            let html;
+templateConfig.replaceHtmlCallback = value => {html=value};
+const engine=staticryptInitiator.init(staticryptConfig,templateConfig);
+const id='s_'+staticryptConfig.staticryptSaltUniqueVariableName;
+const ttl=3600000;
+const attrs='; Path='+new URL('.',location.href).pathname+'; SameSite=Strict'+(location.protocol==='https:'?'; Secure':'');
+const encode=v=>btoa(String.fromCharCode(...new Uint8Array(v)));
+const decode64=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+const session=()=>document.cookie.split('; ').find(v=>v.startsWith(id+'='))?.slice(id.length+1);
+const keyOf=secret=>crypto.subtle.importKey('raw',decode64(secret),'AES-GCM',false,['encrypt','decrypt']);
+function clearSession(){
+ try{localStorage.removeItem(id);document.cookie=id+'=; Max-Age=0'+attrs}catch{}
+}
+async function save(hash,end){
+ const secret=encode(crypto.getRandomValues(new Uint8Array(32)));
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const payload=new TextEncoder().encode(JSON.stringify({hash,end}));
+ const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},await keyOf(secret),payload);
+ localStorage.setItem(id,JSON.stringify([encode(iv),encode(data)]));
+ document.cookie=id+'='+secret+attrs;
+ if(session()!==secret){localStorage.removeItem(id);return null}
+ return secret
+}
+function show(end,secret){
+ document.open();document.write(html);document.close();html=null;
+ function check(){
+  if(Date.now()>=end|| (secret&&session()!==secret)){
+   if(secret&&session()===secret)clearSession();
+   document.documentElement.style.visibility='hidden';
+   location.reload();
+  }
+ }
+ setTimeout(check,Math.max(0,end-Date.now()+5));
+ addEventListener('pageshow',check);
+ addEventListener('focus',check);
+ document.addEventListener('visibilitychange',check);
+}
+window.onload=async()=>{
+ try{
+  sessionStorage.removeItem(templateConfig.rememberPassphraseKey);
+  const secret=session();
+  if(secret&&localStorage.getItem(id)){
+   const [iv,data]=JSON.parse(localStorage.getItem(id));
+   const payload=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode64(iv)},await keyOf(secret),decode64(data));
+   const {hash,end}=JSON.parse(new TextDecoder().decode(payload));
+   if(end>Date.now()&&end<=Date.now()+ttl&&(await engine.handleDecryptionOfPageFromHash(hash,false)).isSuccessful&&end>Date.now()){
+    show(end,secret);return
+   }
+  }
+  clearSession()
+ }catch{clearSession()}
+ document.getElementById('staticrypt_loading').classList.add('hidden');
+ document.getElementById('staticrypt_content').classList.remove('hidden');
+ document.getElementById('staticrypt-password').focus();
+};
+document.getElementById('staticrypt-form').addEventListener('submit',async e=>{
+ e.preventDefault();
+ const button=e.currentTarget.querySelector('[type=submit]');
+ if(button.disabled)return;
+ button.disabled=true;
+ const field=document.getElementById('staticrypt-password');
+ const result=await engine.handleDecryptionOfPage(field.value,false);
+ field.value='';
+ if(!result.isSuccessful){button.disabled=false;alert(templateError);field.focus();return}
+ const end=Date.now()+ttl;
+ let secret=null;
+ try{secret=await save(result.hashedPassword,end)}catch{}
+ show(end,secret);
+});
+// toggle password visibility
             const toggleIcon = document.querySelector(".staticrypt-toggle-password-visibility");
             // these two icons are coming from FontAwesome
             const imgSrcEyeClosed =
@@ -874,19 +918,6 @@ exports.init = init;
                 }
             });
 
-            // handle password form submission
-            document.getElementById("staticrypt-form").addEventListener("submit", async function (e) {
-                e.preventDefault();
-
-                const password = document.getElementById("staticrypt-password").value,
-                    isRememberChecked = document.getElementById("staticrypt-remember").checked;
-
-                const { isSuccessful } = await staticrypt.handleDecryptionOfPage(password, isRememberChecked);
-
-                if (!isSuccessful) {
-                    alert(templateError);
-                }
-            });
-        </script>
-    </body>
+            </script>
+</body>
 </html>
